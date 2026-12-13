@@ -2,6 +2,15 @@
 
 Small, from-scratch experiments with post-training quantization (PTQ) for LLMs, run on a 3-layer MLP trained on MNIST so that each step is easy to inspect.
 
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/). It installs Python 3.12 (from `.python-version`) if needed, and creates `.venv` with the locked dependencies from `uv.lock`:
+
+```bash
+uv sync
+source .venv/bin/activate   # optional: `uv run` works without activating
+```
+
 ## AWQ
 
 `awq_exp.py` implements weight-only 4-bit [AWQ](https://arxiv.org/abs/2306.00978) (Activation-aware Weight Quantization):
@@ -43,7 +52,7 @@ uv run python awq_exp.py   # the first run downloads MNIST and trains the model
 - **SmoothQuant** uses the same per-channel scaling trick (`s = max|x|^α / max|W|^(1−α)`), but to move activation outliers into the weights so that both can be quantized to 8 bits (W8A8). AWQ is weight-only, and it searches α against the layer's output error.
 - **GPTQ** quantizes weights one column at a time, and updates the remaining columns to compensate for the error using second-order (Hessian) information from calibration inputs. It is complementary to AWQ: the two can be combined.
 
-## Future work
+## TODOs
 
 - Implement GPTQ and SmoothQuant (W8A8) here, and compare them with AWQ on the same model.
 - Add AWQ's weight-clipping search, and try 3-bit and 2-bit weights.
