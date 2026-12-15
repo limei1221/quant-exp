@@ -1,5 +1,6 @@
 import torch
 
+from quant_utils import capture_inputs, get_logits, rel_err
 from train_mnist import device, load_mnist, load_or_train
 
 
@@ -11,16 +12,6 @@ BITS = 8
 ALPHA = 0.5  # migration strength
 CALIB_SIZE = 1024  # calibration images, for the smoothing scales and the O3 static scale
 LEVELS = ('O1', 'O2', 'O3')  # SmoothQuant efficiency levels
-
-
-@torch.no_grad()
-def get_logits(net, loader):
-    net.eval()
-    return torch.cat([net(x.to(device)) for x, _ in loader])
-
-
-def rel_err(Y, Y_ref):
-    return (((Y - Y_ref)**2).sum() / (Y_ref**2).sum()).item()
 
 
 # Symmetric absmax scale over the whole tensor, or one per row (token) if per_token
@@ -63,28 +54,6 @@ def quantize_input_hook(s, quant_act):
     def hook(module, inp):
         return (quant_act(inp[0] / s),)
     return hook
-
-
-# Inputs to each named layer of the fp model, captured with forward hooks
-@torch.no_grad()
-def capture_inputs(net, names, x):
-    inputs = {}
-    hooks = []
-    for name in names:
-        layer = getattr(net, name)
-
-        # Bind the layer name now because the hook runs later, during net(x).
-        def capture_input(module, inp, out, layer_name=name):
-            # PyTorch passes positional inputs as a tuple, even for one tensor.
-            inputs[layer_name] = inp[0]
-
-        handle = layer.register_forward_hook(capture_input)
-        hooks.append(handle)
-
-    net(x)
-    for h in hooks:
-        h.remove()
-    return inputs
 
 
 def main():

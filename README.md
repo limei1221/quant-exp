@@ -13,7 +13,7 @@ source .venv/bin/activate   # optional: `uv run` works without activating
 
 ## AWQ
 
-`awq_exp.py` implements weight-only 4-bit [AWQ](https://arxiv.org/abs/2306.00978) (Activation-aware Weight Quantization):
+`awq.py` implements weight-only 4-bit [AWQ](https://arxiv.org/abs/2306.00978) (Activation-aware Weight Quantization):
 
 1. Train `VerySimpleNet` (784 → 100 → 100 → 10) for 5 epochs with `train_mnist.py`, or load it from `simplenet_ptq.pt`.
 2. Capture each linear layer's inputs from the fp32 model on 256 calibration images.
@@ -22,7 +22,7 @@ source .venv/bin/activate   # optional: `uv run` works without activating
 5. Compare plain round-to-nearest (RTN) and AWQ against fp32.
 
 ```bash
-uv run python awq_exp.py   # the first run downloads MNIST and trains the model
+uv run python awq.py   # the first run downloads MNIST and trains the model
 ```
 
 ### Results
