@@ -1,52 +1,12 @@
-from pathlib import Path
-
 import torch
-import torch.nn as nn
-import torchvision.datasets as datasets
-import torchvision.transforms as transforms
-from tqdm import tqdm
+
+from train_mnist import device, load_mnist, load_or_train
 
 
 torch.manual_seed(0)
-device = 'cpu'
 
-MODEL_FILENAME = 'simplenet_ptq.pt'
 GROUP_SIZES = {'linear1': 112, 'linear2': 50, 'linear3': 50}  # layer -> group size
 BITS = 4
-
-
-class VerySimpleNet(nn.Module):
-    def __init__(self, hidden_size_1=100, hidden_size_2=100):
-        super().__init__()
-        self.linear1 = nn.Linear(28*28, hidden_size_1)
-        self.linear2 = nn.Linear(hidden_size_1, hidden_size_2)
-        self.linear3 = nn.Linear(hidden_size_2, 10)
-        self.relu = nn.ReLU()
-
-    def forward(self, img):
-        x = img.view(-1, 28*28)
-        x = self.relu(self.linear1(x))
-        x = self.relu(self.linear2(x))
-        x = self.linear3(x)
-        return x
-
-
-def train(train_loader, net, epochs=5):
-    cross_el = nn.CrossEntropyLoss()
-    optimizer = torch.optim.Adam(net.parameters(), lr=0.001)
-
-    for epoch in range(epochs):
-        net.train()
-        loss_sum = 0
-        data_iterator = tqdm(train_loader, desc=f'Epoch {epoch+1}')
-        for i, (x, y) in enumerate(data_iterator, 1):
-            x, y = x.to(device), y.to(device)
-            optimizer.zero_grad()
-            loss = cross_el(net(x), y)
-            loss_sum += loss.item()
-            data_iterator.set_postfix(loss=loss_sum / i)
-            loss.backward()
-            optimizer.step()
 
 
 @torch.no_grad()
@@ -122,51 +82,43 @@ def search_alpha(W, b, X_calib, group_size, n_grid=21):
 
 
 def main():
-    transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.1307,), (0.3081,))])
-    mnist_trainset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
-    mnist_testset = datasets.MNIST(root='./data', train=False, download=True, transform=transform)
+    mnist_trainset, mnist_testset = load_mnist()
     test_loader = torch.utils.data.DataLoader(mnist_testset, batch_size=1000, shuffle=False)
-
-    net = VerySimpleNet().to(device)
-    if Path(MODEL_FILENAME).exists():
-        net.load_state_dict(torch.load(MODEL_FILENAME))
-        print('Loaded model from disk')
-    else:
-        train_loader = torch.utils.data.DataLoader(mnist_trainset, batch_size=10, shuffle=True)
-        train(train_loader, net, epochs=5)
-        torch.save(net.state_dict(), MODEL_FILENAME)
+    net = load_or_train(mnist_trainset)
 
     calib_loader = torch.utils.data.DataLoader(mnist_trainset, batch_size=256, shuffle=True,
                                                generator=torch.Generator().manual_seed(0))
     X_calib = next(iter(calib_loader))[0].to(device)
     X_eval = next(iter(test_loader))[0].to(device)
 
-    # Each layer is calibrated and evaluated on its inputs from the fp model
+    # Quantize one linear layer: calibrated and evaluated on its inputs from the fp model
     calib_in = capture_inputs(net, GROUP_SIZES, X_calib)
     eval_in = capture_inputs(net, GROUP_SIZES, X_eval)
 
-    weights = {'fp32': {}, 'plain': {}, 'awq': {}}
+    weights = {'fp32': {}, 'rtn': {}, 'awq': {}}
     print(f'{BITS}-bit weights')
-    print(f'{"layer":8} {"shape":>10} {"group":>5} {"alpha":>5} {"plain err":>10} {"awq err":>10}')
+    print('\nQuantize one linear layer (inputs from the fp32 model), layer output error on 1,000 test images')
+    print(f'{"layer":8} {"shape":>10} {"group":>5} {"alpha":>5} {"rtn err":>10} {"awq err":>10}')
     for name, group_size in GROUP_SIZES.items():
         layer = getattr(net, name)
         W, b = layer.weight.detach().clone(), layer.bias.detach().clone()
         alpha, s = search_alpha(W, b, calib_in[name], group_size)
         weights['fp32'][name] = W
-        weights['plain'][name] = quantize_groupwise(W, group_size)
+        weights['rtn'][name] = quantize_groupwise(W, group_size)
         weights['awq'][name] = awq_quantize(W, s, group_size)
 
         X, Y_ref = eval_in[name], eval_in[name] @ W.T + b
-        plain_err = rel_err(X @ weights['plain'][name].T + b, Y_ref)
+        rtn_err = rel_err(X @ weights['rtn'][name].T + b, Y_ref)
         awq_err = rel_err(X @ weights['awq'][name].T + b, Y_ref)
         shape = 'x'.join(map(str, W.shape))
-        print(f'{name:8} {shape:>10} {group_size:5} {alpha:5.2f} {plain_err:10.4e} {awq_err:10.4e}')
+        print(f'{name:8} {shape:>10} {group_size:5} {alpha:5.2f} {rtn_err:10.4e} {awq_err:10.4e}')
 
-    # All layers quantized: logit error, test accuracy, and predictions changed vs fp32
+    # Quantize all the linear layers: logit error, test accuracy, and predictions changed vs fp32
     labels = mnist_testset.targets.to(device)
     logits_ref = get_logits(net, test_loader)
     pred_ref = logits_ref.argmax(dim=1)
-    print(f'\n{"model":6} {"logit err":>10} {"accuracy":>9} {"flips":>6}')
+    print('\nQuantize all the linear layers, on the 10k test set')
+    print(f'{"model":6} {"logit err":>10} {"accuracy":>9} {"flips":>6}')
     for method, ws in weights.items():
         with torch.no_grad():
             for name, W_q in ws.items():
